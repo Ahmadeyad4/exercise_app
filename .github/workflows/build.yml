@@ -14,6 +14,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Read version from version.txt
+        id: ver
+        run: |
+          V=$(tr -d ' \r\n' < version.txt)
+          if ! echo "$V" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}$'; then
+            echo "version.txt must look like 1.5.7.9 (found: $V)"; exit 1
+          fi
+          A=$(echo "$V" | cut -d. -f1); B=$(echo "$V" | cut -d. -f2 -s); C=$(echo "$V" | cut -d. -f3 -s); D=$(echo "$V" | cut -d. -f4 -s)
+          A=$((10#${A:-0})); B=$((10#${B:-0})); C=$((10#${C:-0})); D=$((10#${D:-0}))
+          if [ $A -gt 200 ] || [ $B -gt 99 ] || [ $C -gt 99 ] || [ $D -gt 99 ]; then
+            echo "Max allowed: first number 200, others 99"; exit 1
+          fi
+          CODE=$(( ((A*100 + B)*100 + C)*100 + D ))
+          echo "name=$V" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Version $V (versionCode $CODE)"
+
+      - name: Check signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          for n in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!n}" ]; then
+              echo "::error::Missing GitHub secret $n. Add the 4 secrets in Settings > Secrets and variables > Actions."
+              exit 1
+            fi
+          done
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -71,17 +102,42 @@ jobs:
         run: sed -i 's/android:label="[^"]*"/android:label="تمارين"/' android/app/src/main/AndroidManifest.xml
 
       - name: Build APK
-        run: flutter build apk --release
+        run: >
+          flutter build apk --release
+          --build-name=${{ steps.ver.outputs.name }}
+          --build-number=${{ steps.ver.outputs.code }}
+
+      - name: Sign APK with the permanent key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          VERSION: ${{ steps.ver.outputs.name }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > /tmp/release.keystore
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "Using $APKSIGNER"
+          OUT="build/app/outputs/flutter-apk/exercise-app-${VERSION}.apk"
+          "$APKSIGNER" sign \
+            --ks /tmp/release.keystore \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KS_PASS \
+            --key-pass env:KEY_PASS \
+            --out "$OUT" \
+            build/app/outputs/flutter-apk/app-release.apk
+          "$APKSIGNER" verify --print-certs "$OUT"
+          rm -f /tmp/release.keystore
 
       - name: Save APK as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: exercise-app-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: exercise-app-${{ steps.ver.outputs.name }}
+          path: build/app/outputs/flutter-apk/exercise-app-${{ steps.ver.outputs.name }}.apk
 
       - name: Publish to Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Build ${{ github.run_number }}
-          files: build/app/outputs/flutter-apk/app-release.apk
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: النسخة ${{ steps.ver.outputs.name }}
+          files: build/app/outputs/flutter-apk/exercise-app-${{ steps.ver.outputs.name }}.apk
