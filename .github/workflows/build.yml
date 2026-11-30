@@ -29,6 +29,38 @@ jobs:
           flutter create --platforms=android --project-name exercise_app /tmp/scaffold
           cp -r /tmp/scaffold/android ./android
 
+      - name: Force compileSdk 36 for all plugins
+        run: |
+          cat > /tmp/kts_patch.txt <<'EOF'
+          subprojects {
+              afterEvaluate {
+                  if (project.name != "app") {
+                      extensions.findByName("android")?.let {
+                          (it as com.android.build.gradle.BaseExtension).compileSdkVersion(36)
+                      }
+                  }
+              }
+          }
+
+          EOF
+          cat > /tmp/groovy_patch.txt <<'EOF'
+          subprojects {
+              afterEvaluate { p ->
+                  if (p.name != 'app' && p.hasProperty('android')) {
+                      p.android.compileSdkVersion 36
+                  }
+              }
+          }
+
+          EOF
+          if [ -f android/build.gradle.kts ]; then
+            cat /tmp/kts_patch.txt android/build.gradle.kts > /tmp/new_build && mv /tmp/new_build android/build.gradle.kts
+          elif [ -f android/build.gradle ]; then
+            cat /tmp/groovy_patch.txt android/build.gradle > /tmp/new_build && mv /tmp/new_build android/build.gradle
+          else
+            echo "No root gradle file found"; ls android; exit 1
+          fi
+
       - name: Install packages
         run: flutter pub get
 
