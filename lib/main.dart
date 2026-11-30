@@ -20,6 +20,10 @@ String fmtNum(double v) =>
 
 String todayStr() => DateTime.now().toIso8601String().substring(0, 10);
 
+/// يوحّد اسم التمرين للمقارنة (يتجاهل المسافات الزائدة وحالة الأحرف)
+String normName(String s) =>
+    s.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+
 class Exercise {
   String id, name, group, reps, notes;
   int day, sets, rest;
@@ -327,10 +331,12 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
           newId: newId(),
           dayCount: dayCount,
           dayLabel: dayLabel,
+          all: items,
         ),
       ),
     );
     if (res is Exercise) {
+      final old = e?.video;
       setState(() {
         final i = items.indexWhere((x) => x.id == res.id);
         if (i >= 0) {
@@ -338,16 +344,35 @@ class _HomeState extends State<Home> with TickerProviderStateMixin {
         } else {
           items.add(res);
         }
+        // أي تمرين بنفس الاسم وبدون فيديو ياخذ نفس الفيديو
+        if (res.video != null) {
+          final k = normName(res.name);
+          for (final x in items) {
+            if (x.id != res.id && x.video == null && normName(x.name) == k) {
+              x.video = res.video;
+            }
+          }
+        }
       });
+      // احذف الملف القديم فقط إذا ما عاد يستخدمه أي تمرين
+      if (old != null && old != res.video && !items.any((x) => x.video == old)) {
+        try {
+          File(old).deleteSync();
+        } catch (_) {}
+      }
       save();
     } else if (res == 'delete' && e != null) {
-      try {
-        if (e.video != null) File(e.video!).deleteSync();
-      } catch (_) {}
       setState(() {
         items.removeWhere((x) => x.id == e.id);
         logs.remove(e.id);
       });
+      // لا تحذف الفيديو إذا تمرين ثاني يستخدمه
+      final v = e.video;
+      if (v != null && !items.any((x) => x.video == v)) {
+        try {
+          File(v).deleteSync();
+        } catch (_) {}
+      }
       save();
       saveLogs();
     }
@@ -832,6 +857,7 @@ class FormPage extends StatefulWidget {
   final int day, dayCount;
   final String newId;
   final String Function(int) dayLabel;
+  final List<Exercise> all;
   const FormPage({
     super.key,
     this.exercise,
@@ -839,6 +865,7 @@ class FormPage extends StatefulWidget {
     required this.newId,
     required this.dayCount,
     required this.dayLabel,
+    required this.all,
   });
 
   @override
@@ -859,6 +886,47 @@ class _FormPageState extends State<FormPage> {
       (widget.exercise?.day ?? widget.day).clamp(0, widget.dayCount - 1);
   late String? video = widget.exercise?.video;
   bool busy = false;
+  bool autoLinked = false; // الفيديو انربط تلقائياً من تمرين بنفس الاسم
+  String? linkedFrom;
+
+  @override
+  void initState() {
+    super.initState();
+    name.addListener(tryLink);
+    tryLink();
+  }
+
+  void tryLink() {
+    // إذا الفيديو مختار يدوياً أو موجود أصلاً للتمرين، لا نغيّره
+    if (video != null && !autoLinked) return;
+    final key = normName(name.text);
+    Exercise? match;
+    if (key.isNotEmpty) {
+      for (final x in widget.all) {
+        if (x.id == widget.exercise?.id) continue;
+        if (x.video != null && normName(x.name) == key) {
+          match = x;
+          break;
+        }
+      }
+    }
+    final m = match;
+    if (m != null) {
+      if (video != m.video || !autoLinked) {
+        setState(() {
+          video = m.video;
+          autoLinked = true;
+          linkedFrom = widget.dayLabel(m.day);
+        });
+      }
+    } else if (autoLinked) {
+      setState(() {
+        video = null;
+        autoLinked = false;
+        linkedFrom = null;
+      });
+    }
+  }
 
   Future<void> pick() async {
     final r = await FilePicker.platform.pickFiles(type: FileType.video);
@@ -870,6 +938,8 @@ class _FormPageState extends State<FormPage> {
     setState(() {
       video = saved;
       busy = false;
+      autoLinked = false;
+      linkedFrom = null;
     });
   }
 
@@ -983,9 +1053,11 @@ class _FormPageState extends State<FormPage> {
             label: Text(video == null ? 'اختيار فيديو الشرح' : 'تغيير الفيديو'),
           ),
           if (video != null)
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('✓ تم ربط فيديو بهذا التمرين'),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(autoLinked
+                  ? '✓ تم ربط الفيديو تلقائياً من تمرين بنفس الاسم ($linkedFrom)'
+                  : '✓ تم ربط فيديو بهذا التمرين'),
             ),
           const SizedBox(height: 24),
           FilledButton(onPressed: busy ? null : submit, child: const Text('حفظ')),
