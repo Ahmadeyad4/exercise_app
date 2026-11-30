@@ -7,3 +7,6 @@ pubspec.lock
 android/
 *.iml
 .idea/
+*.keystore
+*.jks
+GITHUB_SECRETS.txt
