@@ -101,11 +101,26 @@ jobs:
       - name: Set app name
         run: sed -i 's/android:label="[^"]*"/android:label="تمارين"/' android/app/src/main/AndroidManifest.xml
 
+      - name: Add internet and install permissions
+        run: |
+          python3 - <<'PY'
+          import re
+          f = 'android/app/src/main/AndroidManifest.xml'
+          s = open(f, encoding='utf-8').read()
+          perms = ('\n    <uses-permission android:name="android.permission.INTERNET"/>'
+                   '\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>')
+          s, n = re.subn(r'(<manifest[^>]*>)', lambda m: m.group(1) + perms, s, count=1)
+          assert n == 1, 'manifest tag not found'
+          open(f, 'w', encoding='utf-8').write(s)
+          PY
+
       - name: Build APK
         run: >
           flutter build apk --release
           --build-name=${{ steps.ver.outputs.name }}
           --build-number=${{ steps.ver.outputs.code }}
+          --dart-define=APP_VERSION=${{ steps.ver.outputs.name }}
+          --dart-define=GITHUB_REPO=${{ github.repository }}
 
       - name: Sign APK with the permanent key
         env:
