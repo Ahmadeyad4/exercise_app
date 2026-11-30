@@ -9,19 +9,9 @@ import 'package:video_player/video_player.dart';
 
 void main() => runApp(const App());
 
-const days = [
-  'السبت',
-  'الأحد',
-  'الاثنين',
-  'الثلاثاء',
-  'الأربعاء',
-  'الخميس',
-  'الجمعة'
-];
-
 class Exercise {
-  String id, name, notes;
-  int day, sets, reps;
+  String id, name, group, reps, notes;
+  int day, sets, rest;
   String? video;
   bool done;
 
@@ -29,8 +19,10 @@ class Exercise {
     required this.id,
     required this.name,
     required this.day,
+    this.group = '',
     this.sets = 3,
-    this.reps = 10,
+    this.reps = '8-12',
+    this.rest = 60,
     this.notes = '',
     this.video,
     this.done = false,
@@ -39,10 +31,12 @@ class Exercise {
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
-        'notes': notes,
+        'group': group,
         'day': day,
         'sets': sets,
         'reps': reps,
+        'rest': rest,
+        'notes': notes,
         'video': video,
         'done': done,
       };
@@ -50,10 +44,12 @@ class Exercise {
   factory Exercise.fromJson(Map<String, dynamic> j) => Exercise(
         id: j['id'],
         name: j['name'],
-        notes: j['notes'] ?? '',
-        day: j['day'],
+        group: j['group'] ?? '',
+        day: j['day'] ?? 0,
         sets: j['sets'] ?? 3,
-        reps: j['reps'] ?? 10,
+        reps: '${j['reps'] ?? '8-12'}',
+        rest: j['rest'] ?? 60,
+        notes: j['notes'] ?? '',
         video: j['video'],
         done: j['done'] ?? false,
       );
@@ -79,7 +75,7 @@ class App extends StatelessWidget {
       title: 'برنامج التمارين',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorSchemeSeed: Colors.deepOrange,
+        colorSchemeSeed: Colors.deepPurple,
         useMaterial3: true,
       ),
       builder: (context, child) =>
@@ -96,21 +92,20 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
-  late final TabController tabs;
+class _HomeState extends State<Home> with TickerProviderStateMixin {
+  late TabController tabs;
   List<Exercise> items = [];
+  int dayCount = 8; // عدد أيام الدورة (تمرين + راحة)
+  int current = 0; // اليوم الحالي في الدورة
+  Map<int, String> titles = {}; // عنوان كل يوم مثل: صدر + بايسبس
+  Set<int> restDays = {};
   SharedPreferences? prefs;
   int counter = 0;
 
   @override
   void initState() {
     super.initState();
-    // Dart: Monday=1 ... Sunday=7 → فهرسنا يبدأ من السبت
-    tabs = TabController(
-      length: 7,
-      vsync: this,
-      initialIndex: (DateTime.now().weekday + 1) % 7,
-    );
+    tabs = TabController(length: dayCount, vsync: this);
     load();
   }
 
@@ -118,6 +113,16 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
   void dispose() {
     tabs.dispose();
     super.dispose();
+  }
+
+  void rebuildTabs(int index) {
+    final old = tabs;
+    tabs = TabController(
+      length: dayCount,
+      vsync: this,
+      initialIndex: index.clamp(0, dayCount - 1),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
   }
 
   Future<void> load() async {
@@ -128,20 +133,52 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
           .map((e) => Exercise.fromJson(e as Map<String, dynamic>))
           .toList();
     }
-    if (mounted) setState(() {});
+    final st = prefs!.getString('settings');
+    if (st != null) {
+      final m = jsonDecode(st) as Map<String, dynamic>;
+      dayCount = m['count'] ?? 8;
+      current = m['current'] ?? 0;
+      titles = ((m['titles'] as Map<String, dynamic>?) ?? {})
+          .map((k, v) => MapEntry(int.parse(k), v as String));
+      restDays = ((m['rest'] as List?) ?? []).map((e) => e as int).toSet();
+    }
+    if (current >= dayCount) current = 0;
+    if (!mounted) return;
+    setState(() => rebuildTabs(current));
   }
 
   void save() {
     prefs?.setString('items', jsonEncode(items.map((e) => e.toJson()).toList()));
   }
 
+  void saveSettings() {
+    prefs?.setString(
+      'settings',
+      jsonEncode({
+        'count': dayCount,
+        'current': current,
+        'titles': titles.map((k, v) => MapEntry('$k', v)),
+        'rest': restDays.toList(),
+      }),
+    );
+  }
+
   String newId() => '${DateTime.now().microsecondsSinceEpoch}_${counter++}';
+
+  String dayLabel(int d) =>
+      'يوم ${d + 1}${titles[d] == null ? '' : ' — ${titles[d]}'}';
 
   Future<void> openForm([Exercise? e]) async {
     final res = await Navigator.push<Object?>(
       context,
       MaterialPageRoute(
-        builder: (_) => FormPage(exercise: e, day: tabs.index, newId: newId()),
+        builder: (_) => FormPage(
+          exercise: e,
+          day: tabs.index,
+          newId: newId(),
+          dayCount: dayCount,
+          dayLabel: dayLabel,
+        ),
       ),
     );
     if (res is Exercise) {
@@ -163,7 +200,7 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
     }
   }
 
-  /// اختيار عدة فيديوهات دفعة واحدة، يتحول كل فيديو لتمرين
+  /// اختيار عدة فيديوهات دفعة واحدة، يتحول كل فيديو لتمرين في اليوم المفتوح
   Future<void> bulkImport() async {
     final r = await FilePicker.platform
         .pickFiles(type: FileType.video, allowMultiple: true);
@@ -182,15 +219,185 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
     setState(() {});
     save();
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تمت الإضافة، اضغط قلم التعديل لتغيير الاسم والتفاصيل')),
+      const SnackBar(
+          content: Text('تمت الإضافة، اضغط قلم التعديل لتغيير الاسم والتفاصيل')),
     );
   }
 
-  Widget dayList(int d) {
+  Future<void> askDayCount() async {
+    final c = TextEditingController(text: '$dayCount');
+    final v = await showDialog<int>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('عدد أيام الدورة'),
+        content: TextField(
+          controller: c,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            helperText: 'كل الأيام بما فيها الراحة، مثلاً 8',
+            helperMaxLines: 2,
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, int.tryParse(c.text)),
+              child: const Text('حفظ')),
+        ],
+      ),
+    );
+    if (v == null || v < 1 || v > 30) return;
+    setState(() {
+      final idx = tabs.index;
+      dayCount = v;
+      if (current >= v) current = 0;
+      rebuildTabs(idx);
+    });
+    saveSettings();
+  }
+
+  Future<void> editTitle(int d) async {
+    final c = TextEditingController(text: titles[d] ?? '');
+    final v = await showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text('عنوان يوم ${d + 1}'),
+        content: TextField(
+          controller: c,
+          decoration: const InputDecoration(helperText: 'مثال: صدر + بايسبس'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, c.text.trim()),
+              child: const Text('حفظ')),
+        ],
+      ),
+    );
+    if (v == null) return;
+    setState(() {
+      if (v.isEmpty) {
+        titles.remove(d);
+      } else {
+        titles[d] = v;
+      }
+    });
+    saveSettings();
+  }
+
+  /// ينهي اليوم الحالي: يصفّر علامات المنجز وينتقل لليوم التالي بالدورة
+  Future<void> finishDay() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text('إنهاء يوم ${current + 1}؟'),
+        content: const Text('تتصفّر علامات المنجز لهذا اليوم وننتقل لليوم التالي.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('إلغاء')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('إنهاء')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() {
+      for (final e in items.where((x) => x.day == current)) {
+        e.done = false;
+      }
+      current = (current + 1) % dayCount;
+    });
+    tabs.animateTo(current);
+    save();
+    saveSettings();
+  }
+
+  Widget dayPage(int d) {
+    final isRest = restDays.contains(d);
     final list = items.where((x) => x.day == d).toList();
+    return Column(
+      children: [
+        Card(
+          margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+            child: Column(
+              children: [
+                Row(children: [
+                  Expanded(
+                    child: Text(
+                      titles[d] ?? 'اليوم ${d + 1}',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'تعديل العنوان',
+                    icon: const Icon(Icons.edit),
+                    onPressed: () => editTitle(d),
+                  ),
+                ]),
+                Row(children: [
+                  if (current == d)
+                    const Chip(
+                        avatar: Icon(Icons.flag, size: 18),
+                        label: Text('اليوم الحالي'))
+                  else
+                    TextButton(
+                      onPressed: () {
+                        setState(() => current = d);
+                        saveSettings();
+                      },
+                      child: const Text('اجعله اليوم الحالي'),
+                    ),
+                  const Spacer(),
+                  const Text('يوم راحة'),
+                  Switch(
+                    value: isRest,
+                    onChanged: (v) {
+                      setState(() {
+                        if (v) {
+                          restDays.add(d);
+                        } else {
+                          restDays.remove(d);
+                        }
+                      });
+                      saveSettings();
+                    },
+                  ),
+                ]),
+              ],
+            ),
+          ),
+        ),
+        Expanded(child: isRest ? restView() : exerciseList(d, list)),
+      ],
+    );
+  }
+
+  Widget restView() => const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.bedtime, size: 64),
+            SizedBox(height: 12),
+            Text('راحة كاملة أو مشي خفيف 20-30 دقيقة',
+                textAlign: TextAlign.center),
+          ],
+        ),
+      );
+
+  Widget exerciseList(int d, List<Exercise> list) {
     if (list.isEmpty) {
-      return const Center(child: Text('لا توجد تمارين لهذا اليوم\nاضغط + للإضافة',
-          textAlign: TextAlign.center));
+      return const Center(
+        child: Text('لا توجد تمارين لهذا اليوم\nاضغط + للإضافة',
+            textAlign: TextAlign.center),
+      );
     }
     return ReorderableListView.builder(
       padding: const EdgeInsets.only(bottom: 90),
@@ -204,6 +411,11 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
       },
       itemBuilder: (_, i) {
         final e = list[i];
+        final info = [
+          if (e.group.isNotEmpty) e.group,
+          '${e.sets} × ${e.reps}',
+          'راحة ${e.rest}ث',
+        ].join(' • ');
         return ListTile(
           key: ValueKey(e.id),
           leading: Checkbox(
@@ -219,8 +431,7 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
               decoration: e.done ? TextDecoration.lineThrough : null,
             ),
           ),
-          subtitle: Text(
-              '${e.sets} مجموعات × ${e.reps} تكرار${e.notes.isEmpty ? '' : '\n${e.notes}'}'),
+          subtitle: Text(e.notes.isEmpty ? info : '$info\n${e.notes}'),
           isThreeLine: e.notes.isNotEmpty,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
@@ -253,20 +464,33 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
         title: const Text('برنامج التمارين'),
         actions: [
           IconButton(
-            tooltip: 'إضافة عدة فيديوهات',
+            tooltip: 'إضافة عدة فيديوهات لهذا اليوم',
             icon: const Icon(Icons.video_library),
             onPressed: bulkImport,
+          ),
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              if (v == 'finish') finishDay();
+              if (v == 'count') askDayCount();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'finish', child: Text('إنهاء اليوم الحالي')),
+              PopupMenuItem(value: 'count', child: Text('عدد أيام الدورة')),
+            ],
           ),
         ],
         bottom: TabBar(
           controller: tabs,
           isScrollable: true,
-          tabs: days.map((d) => Tab(text: d)).toList(),
+          tabs: List.generate(
+            dayCount,
+            (i) => Tab(text: current == i ? '● يوم ${i + 1}' : 'يوم ${i + 1}'),
+          ),
         ),
       ),
       body: TabBarView(
         controller: tabs,
-        children: List.generate(7, dayList),
+        children: List.generate(dayCount, dayPage),
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => openForm(),
@@ -279,10 +503,17 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin {
 
 class FormPage extends StatefulWidget {
   final Exercise? exercise;
-  final int day;
+  final int day, dayCount;
   final String newId;
-  const FormPage(
-      {super.key, this.exercise, required this.day, required this.newId});
+  final String Function(int) dayLabel;
+  const FormPage({
+    super.key,
+    this.exercise,
+    required this.day,
+    required this.newId,
+    required this.dayCount,
+    required this.dayLabel,
+  });
 
   @override
   State<FormPage> createState() => _FormPageState();
@@ -290,12 +521,15 @@ class FormPage extends StatefulWidget {
 
 class _FormPageState extends State<FormPage> {
   late final name = TextEditingController(text: widget.exercise?.name ?? '');
+  late final group = TextEditingController(text: widget.exercise?.group ?? '');
   late final sets =
       TextEditingController(text: '${widget.exercise?.sets ?? 3}');
   late final reps =
-      TextEditingController(text: '${widget.exercise?.reps ?? 10}');
+      TextEditingController(text: widget.exercise?.reps ?? '8-12');
+  late final rest =
+      TextEditingController(text: '${widget.exercise?.rest ?? 60}');
   late final notes = TextEditingController(text: widget.exercise?.notes ?? '');
-  late int day = widget.exercise?.day ?? widget.day;
+  late int day = (widget.exercise?.day ?? widget.day).clamp(0, widget.dayCount - 1);
   late String? video = widget.exercise?.video;
   bool busy = false;
 
@@ -319,9 +553,11 @@ class _FormPageState extends State<FormPage> {
       Exercise(
         id: widget.exercise?.id ?? widget.newId,
         name: name.text.trim(),
+        group: group.text.trim(),
         day: day,
         sets: int.tryParse(sets.text) ?? 3,
-        reps: int.tryParse(reps.text) ?? 10,
+        reps: reps.text.trim().isEmpty ? '8-12' : reps.text.trim(),
+        rest: int.tryParse(rest.text) ?? 60,
         notes: notes.text.trim(),
         video: video,
         done: widget.exercise?.done ?? false,
@@ -357,8 +593,19 @@ class _FormPageState extends State<FormPage> {
             decoration: const InputDecoration(
                 labelText: 'اليوم', border: OutlineInputBorder()),
             items: List.generate(
-                7, (i) => DropdownMenuItem(value: i, child: Text(days[i]))),
+              widget.dayCount,
+              (i) => DropdownMenuItem(value: i, child: Text(widget.dayLabel(i))),
+            ),
             onChanged: (v) => setState(() => day = v ?? day),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: group,
+            decoration: const InputDecoration(
+              labelText: 'العضلة / القسم (اختياري)',
+              helperText: 'مثال: الصدر، الظهر، الأكتاف',
+              border: OutlineInputBorder(),
+            ),
           ),
           const SizedBox(height: 12),
           Row(children: [
@@ -370,13 +617,21 @@ class _FormPageState extends State<FormPage> {
                     labelText: 'المجموعات', border: OutlineInputBorder()),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 8),
             Expanded(
               child: TextField(
                 controller: reps,
+                decoration: const InputDecoration(
+                    labelText: 'التكرارات', hintText: '8-12', border: OutlineInputBorder()),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                controller: rest,
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
-                    labelText: 'التكرارات', border: OutlineInputBorder()),
+                    labelText: 'الراحة (ث)', border: OutlineInputBorder()),
               ),
             ),
           ]),
